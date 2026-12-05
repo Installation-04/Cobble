@@ -55,12 +55,20 @@ def review_messages(
     *,
     truncated: bool = False,
     previous: str | None = None,
+    marker: str | None = None,
 ) -> list[dict[str, Any]]:
     """The chat for one review. `previous` is an answer that could not be parsed: the retry
-    shows it back and repeats the expected format."""
+    shows it back and repeats the expected format. `marker` is a tag line such as
+    `[cobble-task:T-001:reviewer:1]`, like the one in every agent prompt: it tells nothing to a
+    model, and lets the fake LLM answer a review from a recorded cassette (the diff itself is
+    far too variable to be matched by its hash)."""
     criteria = "\n".join(f"- {item}" for item in acceptance) or "- (none listed)"
     note = "\n(The diff was cut: judge only what you can see.)" if truncated else ""
-    user = f"Task: {title}\n\nAcceptance criteria:\n{criteria}\n\nDiff:\n```diff\n{diff}\n```{note}"
+    tag = f"\n{marker}" if marker else ""
+    user = (
+        f"Task: {title}{tag}\n\nAcceptance criteria:\n{criteria}\n\n"
+        f"Diff:\n```diff\n{diff}\n```{note}"
+    )
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": SYSTEM},
         {"role": "user", "content": user},

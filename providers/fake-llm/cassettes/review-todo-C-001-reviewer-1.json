@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "match": {
+    "marker": "[cobble-task:C-001:reviewer:1]"
+  },
+  "response": {
+    "content": "{\"verdict\": \"approve\"}",
+    "finish_reason": "stop"
+  }
+}

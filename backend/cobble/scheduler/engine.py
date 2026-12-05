@@ -799,7 +799,12 @@ class Scheduler:
         previous: str | None = None
         for _ in range(review.VERDICT_ATTEMPTS):
             messages = review.review_messages(
-                task.title, task.acceptance, text, truncated=truncated or cut, previous=previous
+                task.title,
+                task.acceptance,
+                text,
+                truncated=truncated or cut,
+                previous=previous,
+                marker=f"[cobble-task:{task.ref}:reviewer:{task.attempts}]",
             )
             try:
                 answer = self._llm.chat(

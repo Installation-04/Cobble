@@ -63,3 +63,54 @@ def test_whole_format_round_trip() -> None:
     fence = agents.choose_fence([])
     reply = agents.render_reply("Ok.", files, fence)
     assert agents.parse_reply(reply, fence, list(files)) == files
+
+
+def _review_cassette(ref: str, attempt: int) -> dict[str, object]:
+    path = agents.CASSETTES / f"{agents.REVIEW_PREFIX}{ref}-reviewer-{attempt}.json"
+    return json.loads(path.read_text("utf-8"))
+
+
+def test_every_reviewed_task_has_its_review_cassette() -> None:
+    names = {p.name for p in agents.CASSETTES.glob(f"{agents.REVIEW_PREFIX}*.json")}
+    for step in agents.load_steps():
+        has = f"{agents.REVIEW_PREFIX}{step.ref}-reviewer-1.json" in names
+        assert has is (step.kind != "demo"), step.ref  # demo data is never reviewed
+
+
+def test_review_cassettes_are_verdicts_matched_by_the_reviewer_marker() -> None:
+    for path in agents.CASSETTES.glob(f"{agents.REVIEW_PREFIX}*.json"):
+        data = json.loads(path.read_text("utf-8"))
+        marker = data["match"]["marker"]
+        assert MARKER.fullmatch(marker) and ":reviewer:" in marker, path.name
+        assert (
+            path.name
+            == f"{agents.REVIEW_PREFIX}{marker[len('[cobble-task:') : -1]}.json".replace(
+                ":reviewer:", "-reviewer-"
+            )
+        )
+        verdict = json.loads(data["response"]["content"])
+        assert verdict["verdict"] in ("approve", "request_changes")
+        assert bool(verdict.get("issues")) is (verdict["verdict"] == "request_changes")
+
+
+def test_one_task_is_sent_back_once_and_its_worker_does_what_was_asked() -> None:
+    first = json.loads(_review_cassette(agents.REVIEW_REF, 1)["response"]["content"])  # type: ignore[index]
+    second = json.loads(_review_cassette(agents.REVIEW_REF, 2)["response"]["content"])  # type: ignore[index]
+    assert first == {"verdict": "request_changes", "issues": [agents.REVIEW_ISSUE]}
+    assert second == {"verdict": "approve"}
+    # every other task is approved at once
+    others = [s.ref for s in agents.load_steps() if s.kind != "demo" and s.ref != agents.REVIEW_REF]
+    for ref in others:
+        content = _review_cassette(ref, 1)["response"]["content"]  # type: ignore[index]
+        assert json.loads(content) == {"verdict": "approve"}, ref
+    # the second worker answer adds the docstring the reviewer asked for, and nothing else
+    path = agents.CASSETTES / f"{agents.PREFIX}{agents.REVIEW_REF}-worker-2.json"
+    reply = json.loads(path.read_text("utf-8"))["response"]["content"]
+    assert agents.REVIEW_TO.split("\n")[1] in reply
+    # the reference solution itself is left as it was: the file of the task, and the final tree
+    task_file = (agents.TASKS_DIR / agents.REVIEW_REF / agents.REVIEW_PATH).read_text("utf-8")
+    assert agents.REVIEW_FROM in task_file
+    assert "The todos and their last id" not in task_file
+    assert "The todos and their last id" not in (agents.TREE_DIR / agents.REVIEW_PATH).read_text(
+        "utf-8"
+    )
