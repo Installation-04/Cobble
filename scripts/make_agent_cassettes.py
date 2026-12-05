@@ -15,6 +15,12 @@ the build is launched from. Per task there are two steps, like in the real chain
   * `test-writer` attempt 1 writes the test files of the task (`tests/**`, `*.test.ts[x]`),
   * `worker` attempt 1 writes the other files.
 
+The reviewer agent (ADR 0024) is replayed too, from `review-todo-<ref>-reviewer-<n>.json`: every
+plan task and the comment task is approved at its first review, except REVIEW_REF, which is sent
+back once with REVIEW_ISSUE (reviewer attempt 1). Its worker then answers a second time (worker
+attempt 2, the same file with the docstring the reviewer asked for) and the second review approves.
+The reviewer prompt carries the marker `[cobble-task:<ref>:reviewer:<attempt>]`.
+
 `DEMO-Mx` tasks (ADR 0007) only have a worker step (`app/seed.py`). `C-001` is a sample comment
 task ("show a due date"), applied on top of the finished app. `X-LOOP` is a fictional task whose
 worker answer is wrong on purpose (see LOOP_* below): Aider reruns the tests, sees the same
@@ -52,9 +58,22 @@ TASKS_DIR = SOLUTION / "tasks"
 TREE_DIR = SOLUTION / "tree"
 PLAN_CASSETTE = CASSETTES / "todo-en-plan.json"
 PREFIX = "agent-todo-"
+REVIEW_PREFIX = "review-todo-"
 
 TEST_WRITER = "test-writer"
 WORKER = "worker"
+REVIEWER = "reviewer"
+
+# The review scenario: this task is sent back once. The reviewer's issue and the worker's second
+# answer go together: the answer adds exactly what the issue asks for, so the second review has
+# something real to approve. The file is rewritten in full, like every Aider answer.
+REVIEW_REF = "T-002"
+REVIEW_PATH = "app/db.py"
+REVIEW_ISSUE = "app/db.py: the class _Store has no docstring. Say what its lock protects."
+REVIEW_FROM = "class _Store:\n    def __init__"
+REVIEW_TO = (
+    'class _Store:\n    """The todos and their last id, guarded by one lock."""\n\n    def __init__'
+)
 
 # Files that several DEMO tasks write in full: any order gives a valid app (the last one wins).
 SHARED_BY_DEMOS = frozenset({"app/seed.py"})
@@ -416,8 +435,26 @@ def simulate(
         if rest:
             answers.append(make_answer(tree, step.ref, WORKER, 1, rest, step.files))
             tree.write(rest)
+            if step.ref == REVIEW_REF:
+                # Not written to the tree: the solution stays the one the hidden tests know.
+                answers.append(review_rework(tree, step))
     assert final is not None
     return answers, final, tree
+
+
+def review_rework(tree: Tree, step: Step) -> Answer:
+    """The worker's second answer of the review scenario: the file with the requested docstring."""
+    content = tree.read(REVIEW_PATH)
+    if content is None or REVIEW_FROM not in content:
+        raise SolutionError(f"{step.ref}: {REVIEW_PATH} no longer has what the review asks to fix")
+    return make_answer(
+        tree,
+        step.ref,
+        WORKER,
+        2,
+        {REVIEW_PATH: content.replace(REVIEW_FROM, REVIEW_TO, 1)},
+        step.files,
+    )
 
 
 def loop_answers() -> list[Answer]:
@@ -438,13 +475,32 @@ def cassette_name(answer: Answer) -> str:
     return f"{PREFIX}{answer.ref}-{answer.role}-{answer.attempt}.json"
 
 
-def cassette_text(answer: Answer) -> str:
+def marker_cassette(ref: str, role: str, attempt: int, content: str) -> str:
     data = {
         "version": 1,
-        "match": {"marker": f"[cobble-task:{answer.ref}:{answer.role}:{answer.attempt}]"},
-        "response": {"content": answer.reply, "finish_reason": "stop"},
+        "match": {"marker": f"[cobble-task:{ref}:{role}:{attempt}]"},
+        "response": {"content": content, "finish_reason": "stop"},
     }
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+
+
+def cassette_text(answer: Answer) -> str:
+    return marker_cassette(answer.ref, answer.role, answer.attempt, answer.reply)
+
+
+def review_cassettes(steps: list[Step]) -> dict[str, str]:
+    """The reviewer's answers: approve everything at the first review, except REVIEW_REF."""
+    approve = json.dumps({"verdict": "approve"})
+    changes = json.dumps({"verdict": "request_changes", "issues": [REVIEW_ISSUE]})
+    out: dict[str, str] = {}
+    for step in steps:
+        if step.kind == "demo":
+            continue  # demo data carries no logic to review: the scheduler skips it
+        answers = [changes, approve] if step.ref == REVIEW_REF else [approve]
+        for attempt, content in enumerate(answers, start=1):
+            name = f"{REVIEW_PREFIX}{step.ref}-{REVIEWER}-{attempt}.json"
+            out[name] = marker_cassette(step.ref, REVIEWER, attempt, content)
+    return out
 
 
 def build() -> tuple[dict[str, str], dict[str, str]]:
@@ -455,6 +511,7 @@ def build() -> tuple[dict[str, str], dict[str, str]]:
     answers, final, _ = simulate(steps, contents)
     answers += loop_answers()
     cassettes = {cassette_name(a): cassette_text(a) for a in answers}
+    cassettes.update(review_cassettes(steps))
     return cassettes, dict(final.overlay)
 
 
@@ -488,7 +545,9 @@ def main(argv: list[str]) -> int:
         if TREE_DIR.is_dir()
         else set()
     )
-    existing_cassettes = {p.name for p in CASSETTES.glob(f"{PREFIX}*.json")}
+    existing_cassettes = {
+        p.name for prefix in (PREFIX, REVIEW_PREFIX) for p in CASSETTES.glob(f"{prefix}*.json")
+    }
     if args.check:
         stale = [
             f"cassettes/{name}"

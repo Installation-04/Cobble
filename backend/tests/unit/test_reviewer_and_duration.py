@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import re
 import uuid
 from collections import Counter
 from collections.abc import Callable
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -634,3 +637,47 @@ def test_a_reviewers_requests_are_not_stored_as_lessons(
     assert h.tasks(pid)["T-001"].attempts == 3  # it was rejected twice, past `escalate_after`
     with sessions() as db:
         assert db.scalars(select(ProjectLesson)).all() == []
+
+
+# --- the marker of the review prompt (replayed from cassettes by the fake LLM) -----------------
+
+CASSETTES = Path(__file__).resolve().parents[3] / "providers" / "fake-llm" / "cassettes"
+MARKER = re.compile(r"\[cobble-task:[^\]\s]+\]")
+
+
+def test_the_review_prompt_carries_a_marker_after_the_task_line_and_before_the_diff() -> None:
+    messages = review.review_messages(
+        "Add health", ("It answers ok",), "+x = 1", marker="[cobble-task:T-001:reviewer:2]"
+    )
+    user = messages[1]["content"]
+    assert user.splitlines()[0] == "Task: Add health"  # what scripted clients read as the title
+    assert user.splitlines()[1] == "[cobble-task:T-001:reviewer:2]"
+    assert user.index("[cobble-task:") < user.index("+x = 1")  # found before anything in the diff
+    assert "[cobble-task" not in review.review_messages("t", (), "d")[1]["content"]
+
+
+def test_a_review_names_the_task_and_the_attempt_it_reads(
+    sessions: sessionmaker[Session], pid: uuid.UUID
+) -> None:
+    title = first_title(sessions, "T-001", pid)
+    llm = ScriptedReviewer(lambda t, n: CHANGES if t == title and n == 1 else APPROVE)
+    h = reviewed(sessions, pid, llm)
+    h.run_until(pid)
+    first = [m[1][1]["content"] for m in llm.calls if m[1][1]["content"].startswith(title)]
+    markers = [MARKER.search(text) for text in first]
+    assert [m.group(0) for m in markers if m] == [
+        "[cobble-task:T-001:reviewer:1]",
+        "[cobble-task:T-001:reviewer:2]",
+    ]
+
+
+def test_the_recorded_reviews_are_verdicts_the_scheduler_can_parse() -> None:
+    files = sorted(CASSETTES.glob("review-todo-*.json"))
+    assert files, "run scripts/make_agent_cassettes.py"
+    verdicts = {}
+    for path in files:
+        data = json.loads(path.read_text("utf-8"))
+        verdicts[data["match"]["marker"]] = review.parse_verdict(data["response"]["content"])
+    sent_back = {m for m, v in verdicts.items() if v.verdict == review.REQUEST_CHANGES}
+    assert sent_back == {"[cobble-task:T-002:reviewer:1]"}
+    assert verdicts["[cobble-task:T-002:reviewer:2]"].verdict == review.APPROVE

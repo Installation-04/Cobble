@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "match": {
+    "marker": "[cobble-task:T-002:reviewer:1]"
+  },
+  "response": {
+    "content": "{\"verdict\": \"request_changes\", \"issues\": [\"app/db.py: the class _Store has no docstring. Say what its lock protects.\"]}",
+    "finish_reason": "stop"
+  }
+}

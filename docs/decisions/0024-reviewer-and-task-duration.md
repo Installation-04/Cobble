@@ -62,5 +62,11 @@ wall-clock time of a task (a run had its own limit, a task could chain attempts 
 - A retry clears the stored verdict together with the attempt counter: attempts restart at 1, and
   a stale `{attempt: 1, approve}` would otherwise skip the review of the new attempt 1. A
   reviewer's requests are not stored as lessons (ADR 0026): they are model text, not a CI log.
+- The review prompt carries a marker line, `[cobble-task:<ref>:reviewer:<attempt>]`, right after
+  the `Task:` line (like every agent prompt). It tells nothing to a model. It lets the fake LLM
+  replay a review from a cassette (`providers/fake-llm/cassettes/review-todo-*.json`, written by
+  `scripts/make_agent_cassettes.py`): the diff is far too variable to be matched by its hash. The
+  recorded scenario approves every task at once except T-002, which is sent back once with an
+  issue (a missing docstring) that its worker fixes in a second answer, then approved.
 - Not done (later): a per-project duration setting, a separate reviewer model per project (use the
   `reviewer` route in Settings → Models).

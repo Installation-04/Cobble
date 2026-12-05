@@ -13,8 +13,8 @@
 #   --keep      leave the stack running (and print how to remove it)
 #   --timeout   give up after this many seconds of building (default 3600)
 #   --comment   after `done`, comment on the last demo and follow the new C-001 task
-#   --review    turn the reviewer agent on for the project, then check that tasks were reviewed
-#               (the fake LLM has no reviewer script: expect a recorded warning, see ADR 0024)
+#   --review    turn the reviewer agent on for the project, then check what the reviews did
+#               (the fake LLM replays the reviewer: all tasks approved, T-002 sent back once)
 # Environment: E2E_PORT (host port of Caddy, default 18080), E2E_EMAIL, E2E_PASSWORD,
 # E2E_HOST (address CI containers use to reach the stack, default: first address of this host),
 # E2E_BUILD_CA (path of a CA bundle passed to the core image builds as the optional `ca` BuildKit
@@ -305,22 +305,32 @@ PY
 fi
 
 if [ "$REVIEW" -eq 1 ]; then
-  # Every merged task of the plan (not the demos) must carry a stored verdict, and the review calls
-  # must be accounted to the `reviewer` role: this is the real worker, router and gateway, not a stub.
-  reviewed=0 expected=0
+  # The fake LLM replays the reviewer from cassettes (providers/fake-llm/cassettes/review-todo-*,
+  # scripts/make_agent_cassettes.py): every task is approved at its first review except T-002,
+  # sent back once with an issue that its worker fixes, then approved. So here: a real verdict on
+  # every task (no `review_unparsable` warning), T-002 reworked once, and one reviewer call per
+  # review. It is the real worker, router and gateway, not a stub.
+  REWORKED=T-002
+  expected=0 calls_expected=0
   for ref in $(api GET "/projects/$PID/tasks" >/dev/null; jget '" ".join(t["ref"] for t in d if not t["ref"].startswith("DEMO"))'); do
     expected=$((expected + 1))
     api GET "/projects/$PID/tasks/$ref" >/dev/null
     verdict="$(jget '(d.get("review") or {}).get("verdict", "none") + ":" + str((d.get("review") or {}).get("warning"))')"
-    log "review $ref: $verdict"
-    [ "${verdict%%:*}" = "none" ] || reviewed=$((reviewed + 1))
+    attempts="$(jget 'd["attempts"]')"
+    rejected="$(jget 'sum(1 for r in d["runs"] if r["kind"] == "worker" and r["state"] == "rejected")')"
+    log "review $ref: $verdict, attempts $attempts, worker runs sent back $rejected"
+    want_attempts=1 want_rejected=0
+    if [ "$ref" = "$REWORKED" ]; then want_attempts=2 want_rejected=1; fi
+    calls_expected=$((calls_expected + want_attempts))
+    [ "$verdict" = "approve:None" ] || { log "$ref: expected a real approval, got $verdict"; FAILED=1; }
+    [ "$attempts" = "$want_attempts" ] && [ "$rejected" = "$want_rejected" ] ||
+      { log "$ref: expected $want_attempts attempt(s) and $want_rejected sent back"; FAILED=1; }
   done
-  log "reviewed $reviewed of $expected tasks"
-  [ "$reviewed" -ge 1 ] || { log "no task was reviewed although the review is on"; FAILED=1; }
+  log "reviewed $expected tasks, $calls_expected reviewer call(s) expected"
   if [ "$(api GET "/projects/$PID/costs")" = 200 ]; then
     calls="$(jget 'sum(r["calls"] for r in d["by_role"] if r["role"] == "reviewer")')"
     log "reviewer calls recorded: $calls"
-    [ "$calls" -ge 1 ] || { log "no call is accounted to the reviewer role"; FAILED=1; }
+    [ "$calls" = "$calls_expected" ] || { log "expected $calls_expected reviewer calls, got $calls"; FAILED=1; }
   fi
 fi
 
